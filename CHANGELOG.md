@@ -9,6 +9,11 @@ the matching `## [X.Y.Z]` section, and CI refuses a tag without one.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
+Steam connects again. Steam changed where its website hands out the session key the app uses, so
+connecting failed even after signing in correctly.
+
 ### Fixed
 
 - Steam could not connect after a successful sign-in, first with "no network or the store does
