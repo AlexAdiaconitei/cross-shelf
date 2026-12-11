@@ -368,7 +368,9 @@ export const en: Strings = {
 		cancelled: 'Sign-in cancelled.',
 		syncDone: 'Sync finished. Check the state of each part below.',
 		nextStep: 'Next step: Review cleanup',
-		capabilitiesLabel: (store: string) => `What the app can do with ${store}`
+		capabilitiesLabel: (store: string) => `What the app can do with ${store}`,
+		steamNotice:
+			'CrossShelf uses your Steam session on this computer to read your library and wishlist, and to remove wishes only after you confirm a batch. Nothing is sent anywhere else. CrossShelf is not affiliated with Valve.'
 	},
 	review: {
 		intro:

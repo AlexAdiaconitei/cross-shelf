@@ -107,6 +107,8 @@ same check with real accounts; until then the sheet says the store does not give
 - No telemetry and no CrossShelf account. The app only talks to Steam, GOG and Epic, and covers load
   from each store's website.
 - Logs and exports never include passwords, session keys or cookies.
+- Steam is read with your own session from its store, the way other library tools do; only the
+  two session cookies are used. CrossShelf is not affiliated with Valve, GOG or Epic Games.
 
 ## Development
 

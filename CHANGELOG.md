@@ -20,6 +20,11 @@ the matching `## [X.Y.Z]` section, and CI refuses a tag without one.
 - A failed Steam connection explains what went wrong in Settings, Diagnostics, without showing any
   cookie or token.
 
+### Added
+
+- A short notice on the Steam card says what the app does with your Steam session and that
+  CrossShelf is not affiliated with Valve.
+
 ## [0.3.0] - 2026-11-23
 
 CrossShelf now keeps a play log: what you are playing, what is waiting and what you finished, with

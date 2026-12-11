@@ -107,6 +107,8 @@ comprobación con cuentas reales; hasta entonces la ficha dice que la tienda no 
 - No hay telemetría ni cuenta de CrossShelf. La app solo habla con Steam, GOG y Epic, y las
   carátulas se cargan desde la web de cada tienda.
 - Los registros y las exportaciones no incluyen contraseñas, claves de sesión ni cookies.
+- Steam se lee con tu propia sesión de la tienda, como hacen otras herramientas de bibliotecas;
+  solo se usan las dos cookies de sesión. CrossShelf no está afiliada a Valve, GOG ni Epic Games.
 
 ## Desarrollo
 

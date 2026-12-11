@@ -139,6 +139,10 @@
 				{/each}
 			</ul>
 
+			{#if p === 'steam'}
+				<p class="small muted">{tr.connections.steamNotice}</p>
+			{/if}
+
 			<div class="acts">
 				{#if !isConnected || needsReauth(c)}
 					<Button tone="primary" disabled={busy !== null} onclick={() => connect(p)}>

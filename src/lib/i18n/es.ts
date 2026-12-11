@@ -369,7 +369,9 @@ export const es = {
 		cancelled: 'Inicio de sesión cancelado.',
 		syncDone: 'Sincronización terminada. Revisa el estado de cada parte abajo.',
 		nextStep: 'Siguiente paso: Revisar limpieza',
-		capabilitiesLabel: (store: string) => `Qué puede hacer la app con ${store}`
+		capabilitiesLabel: (store: string) => `Qué puede hacer la app con ${store}`,
+		steamNotice:
+			'CrossShelf usa tu sesión de Steam en este equipo para leer tu biblioteca y tu wishlist, y para quitar deseados solo después de que confirmes un lote. No se envía nada a ningún otro sitio. CrossShelf no está afiliada a Valve.'
 	},
 	review: {
 		intro:
