@@ -555,6 +555,7 @@ export const en: Strings = {
 		needs_reauth: 'the session expired, reconnect',
 		private: 'the list is private or the store does not allow it',
 		network: 'no network or the store does not answer',
+		request: 'the app could not prepare the request to the store',
 		provider: 'the store returned an error',
 		shape: 'the store answered in a format the app does not recognise',
 		incomplete: 'the read was left halfway',

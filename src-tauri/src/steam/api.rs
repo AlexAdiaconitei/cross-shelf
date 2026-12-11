@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+/// Old source of the token, kept for a cookie without one. It now answers logged-in sessions
+/// with an HTML page, and its `clientjstoken` siblings give a token the Web API refuses.
 const CONFIG_URL: &str = "https://store.steampowered.com/pointssummary/ajaxgetasyncconfig";
 const API: &str = "https://api.steampowered.com";
 
@@ -46,7 +48,10 @@ impl std::fmt::Debug for Session {
 #[derive(Debug, thiserror::Error)]
 pub enum SteamError {
     #[error("network error")]
-    Network(#[from] reqwest::Error),
+    Network(reqwest::Error),
+    /// The request was refused before leaving the computer, such as a header that is not valid.
+    #[error("the request could not be built")]
+    Request,
     #[error("session expired or not logged in")]
     NeedsReauth,
     #[error("private or not permitted")]
@@ -62,6 +67,7 @@ impl SteamError {
     pub fn code(&self) -> &'static str {
         match self {
             SteamError::Network(_) => "network",
+            SteamError::Request => "request",
             SteamError::NeedsReauth => "needs_reauth",
             SteamError::Private => "private",
             SteamError::Http(_) => "provider",
@@ -70,8 +76,123 @@ impl SteamError {
     }
 }
 
+impl From<reqwest::Error> for SteamError {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_builder() {
+            SteamError::Request
+        } else {
+            SteamError::Network(e)
+        }
+    }
+}
+
+/// Cookies a session needs: the login and the value the store writes send back as `sessionid`.
+/// The rest of the store's cookies (preferences, bot checks, time zone) are not sent anywhere.
+pub const SESSION_COOKIES: [&str; 2] = ["steamLoginSecure", "sessionid"];
+
+/// A cookie value that fits in a request header and does not end the cookie early.
+fn header_safe(value: &str) -> bool {
+    !value.is_empty() && !value.contains(';') && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// `Cookie` header with only the session cookies. A value that could make the request fail to
+/// build (newer `http` versions refuse non-ASCII) is left out.
+pub fn session_cookie_header<'a>(cookies: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    cookies
+        .into_iter()
+        .filter(|(n, v)| SESSION_COOKIES.contains(n) && header_safe(v))
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Names of the cookies the store left, and which of them could not go in a header. Names only.
+pub fn describe_cookies<'a>(cookies: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let (mut names, mut unsafe_names) = (vec![], vec![]);
+    for (n, v) in cookies {
+        names.push(n);
+        if !header_safe(v) {
+            unsafe_names.push(n);
+        }
+    }
+    format!(
+        "cookies [{}], not valid in a header [{}]",
+        names.join(","),
+        unsafe_names.join(",")
+    )
+}
+
+/// The access token inside a `steamLoginSecure` cookie: the part after `%7C%7C` (or `||`).
+/// The Web API takes it as `access_token` (checked with a real account, December 2026).
+pub fn cookie_access_token(cookie_header: &str) -> Option<String> {
+    let value = cookie_header
+        .split(';')
+        .map(str::trim)
+        .find_map(|c| c.strip_prefix("steamLoginSecure="))?;
+    let (_, token) = value
+        .split_once("%7C%7C")
+        .or_else(|| value.split_once("||"))?;
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+fn base64url(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in input.bytes().take_while(|&c| c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Public claims of a JWT. The signature is not checked: the Web API does that.
+fn jwt_claims(token: &str) -> Option<serde_json::Value> {
+    let payload = base64url(token.split('.').nth(1)?)?;
+    serde_json::from_slice(&payload).ok()
+}
+
+/// Seconds a token still has, or `None` when it carries no expiry.
+fn jwt_seconds_left(token: &str, now: u64) -> Option<i64> {
+    let exp = jwt_claims(token)?.get("exp")?.as_i64()?;
+    Some(exp - now as i64)
+}
+
+/// A cookie token is used while it has at least this long left; after that, reconnect.
+const MIN_TOKEN_SECS: i64 = 300;
+
+/// Audience and minutes left of a JWT. Never the token or its subject.
+pub fn describe_jwt(token: &str, now: u64) -> String {
+    let Some(c) = jwt_claims(token) else {
+        return format!("not a JWT ({} chars)", token.len());
+    };
+    let aud = match c.get("aud") {
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let left = jwt_seconds_left(token, now).map_or("unknown".into(), |s| format!("{} min", s / 60));
+    format!("aud [{aud}], expires in {left}")
+}
+
 /// Parses the store config. `data.webapi_token` is empty when the cookies are not logged in.
 /// The real response carries only the token (first real test), so `steamid` is optional here.
+/// Since December 2026 the endpoint answers a logged-in session with an HTML page instead.
 pub fn parse_config(body: &str) -> Result<(Option<String>, String), SteamError> {
     let v: serde_json::Value =
         serde_json::from_str(body).map_err(|_| SteamError::Shape("config json"))?;
@@ -103,19 +224,45 @@ pub fn steamid_from_cookies(cookie_header: &str) -> Option<String> {
     (id.len() == 17 && id.starts_with("7656")).then_some(id)
 }
 
+/// Where the session's Web API token comes from.
+enum TokenSource {
+    /// The JWT inside `steamLoginSecure`, with time left. No request needed.
+    Cookie(String),
+    /// The cookie carries a token, but it has expired: the session has to be renewed.
+    Expired,
+    /// The cookie has no token in the expected place: ask the config endpoint, as before.
+    Endpoint,
+}
+
+fn token_source(cookie_header: &str, now: u64) -> TokenSource {
+    match cookie_access_token(cookie_header) {
+        Some(t) => match jwt_seconds_left(&t, now) {
+            Some(left) if left < MIN_TOKEN_SECS => TokenSource::Expired,
+            _ => TokenSource::Cookie(t),
+        },
+        None => TokenSource::Endpoint,
+    }
+}
+
 pub async fn fetch_session(
     http: &reqwest::Client,
     cookie_header: &str,
 ) -> Result<Session, SteamError> {
-    let resp = http
-        .get(CONFIG_URL)
-        .header("Cookie", cookie_header)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Err(SteamError::Http(resp.status().as_u16()));
-    }
-    let (from_body, webapi_token) = parse_config(&resp.text().await?)?;
+    let (from_body, webapi_token) = match token_source(cookie_header, crate::now_secs()) {
+        TokenSource::Cookie(t) => (None, t),
+        TokenSource::Expired => return Err(SteamError::NeedsReauth),
+        TokenSource::Endpoint => {
+            let resp = http
+                .get(CONFIG_URL)
+                .header("Cookie", cookie_header)
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(SteamError::Http(resp.status().as_u16()));
+            }
+            parse_config(&resp.text().await?)?
+        }
+    };
     let steamid = from_body
         .or_else(|| steamid_from_cookies(cookie_header))
         .ok_or(SteamError::NeedsReauth)?;
@@ -127,26 +274,46 @@ pub async fn fetch_session(
     })
 }
 
-/// Describes the config response without values: status, key names, token length. For diagnosing
-/// a failed login only; contains no secret.
+/// Describes the session token and the config response without values: token audience and time
+/// left, status, key names, token length. For diagnosing a failed login only; contains no secret.
 pub async fn probe_config(http: &reqwest::Client, cookie_header: &str) -> String {
-    let resp = match http
+    let cookie = cookie_access_token(cookie_header)
+        .map_or("none".into(), |t| describe_jwt(&t, crate::now_secs()));
+    let config = match http
         .get(CONFIG_URL)
         .header("Cookie", cookie_header)
         .send()
         .await
     {
-        Ok(r) => r,
-        Err(_) => return "no response from the network".into(),
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let path = resp.url().path().to_owned();
+            let body = resp.text().await.unwrap_or_default();
+            format!("{}, final path {path}", describe_config(status, &body))
+        }
+        Err(e) => format!("no response ({})", request_failure(&e)),
     };
-    let status = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
-    describe_config(status, &body)
+    format!("cookie token: {cookie}. config: {config}")
+}
+
+/// Kind of a failed request, without its text (which may carry the URL).
+pub fn request_failure(e: &reqwest::Error) -> &'static str {
+    if e.is_builder() {
+        "request could not be built"
+    } else if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "could not connect"
+    } else if e.is_redirect() {
+        "too many redirects"
+    } else {
+        "request failed"
+    }
 }
 
 pub fn describe_config(status: u16, body: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
-        return format!("HTTP {status}, cuerpo no JSON ({} bytes)", body.len());
+        return format!("HTTP {status}, not JSON ({} bytes)", body.len());
     };
     let keys = |x: &serde_json::Value| {
         x.as_object()
@@ -488,6 +655,79 @@ mod tests {
         ] {
             assert!(!is_return_url(&Url::parse(s).unwrap()), "accepted {s}");
         }
+    }
+
+    #[test]
+    fn only_the_session_cookies_go_in_the_header() {
+        let jar = [
+            ("clientHints", r#"{"bitness":"64"}"#),
+            ("timezoneName", "Europe/Madrid"),
+            ("ak_bmsc", "AKAMAI~1"),
+            ("steamLoginSecure", "76561198000000001%7C%7Ctok"),
+            ("sessionid", "abc123"),
+        ];
+        assert_eq!(
+            session_cookie_header(jar),
+            "steamLoginSecure=76561198000000001%7C%7Ctok; sessionid=abc123"
+        );
+    }
+
+    #[test]
+    fn a_cookie_that_cannot_go_in_a_header_never_breaks_the_request() {
+        // `http` 1.6 refuses non-ASCII header values: the request would fail before sending.
+        let jar = [
+            ("timezoneName", "Am\u{e9}rica/Bogot\u{e1}"),
+            ("steamLoginSecure", "76561198000000001%7C%7Ctok"),
+            ("sessionid", "caf\u{e9}"),
+        ];
+        let header = session_cookie_header(jar);
+        assert_eq!(header, "steamLoginSecure=76561198000000001%7C%7Ctok");
+        assert!(reqwest::header::HeaderValue::from_str(&header).is_ok());
+        assert_eq!(
+            describe_cookies(jar),
+            "cookies [timezoneName,steamLoginSecure,sessionid], not valid in a header [timezoneName,sessionid]"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_built_is_not_a_network_error() {
+        // A control character is refused by every `http` version; the address is never reached.
+        let e = reqwest::Client::new()
+            .get("http://127.0.0.1:9/")
+            .header("Cookie", "x=a\nb")
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(request_failure(&e), "request could not be built");
+        assert_eq!(SteamError::from(e).code(), "request");
+    }
+
+    #[test]
+    fn the_cookie_access_token_is_described_without_its_value() {
+        // Header {"alg":"EdDSA"}, claims {"sub":"76561198000000001","aud":["web:store"],"exp":7200}.
+        let jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiI3NjU2MTE5ODAwMDAwMDAwMSIsImF1ZCI6WyJ3ZWI6c3RvcmUiXSwiZXhwIjo3MjAwfQ.c2ln";
+        let header = format!("sessionid=a; steamLoginSecure=76561198000000001%7C%7C{jwt}");
+        assert_eq!(cookie_access_token(&header).as_deref(), Some(jwt));
+        assert_eq!(cookie_access_token("sessionid=a"), None);
+        let d = describe_jwt(jwt, 3600);
+        assert_eq!(d, "aud [web:store], expires in 60 min");
+        assert_eq!(describe_jwt("opaque", 0), "not a JWT (6 chars)");
+    }
+
+    #[test]
+    fn the_cookie_token_is_used_while_it_has_time_left() {
+        // Claims {"sub":"76561198000000001","aud":["web:store"],"exp":7200}.
+        let header = "sessionid=a; steamLoginSecure=76561198000000001%7C%7CeyJhbGciOiJFZERTQSJ9.eyJzdWIiOiI3NjU2MTE5ODAwMDAwMDAwMSIsImF1ZCI6WyJ3ZWI6c3RvcmUiXSwiZXhwIjo3MjAwfQ.c2ln";
+        assert!(matches!(token_source(header, 3600), TokenSource::Cookie(_)));
+        assert!(matches!(token_source(header, 7000), TokenSource::Expired));
+        assert!(matches!(token_source(header, 9000), TokenSource::Expired));
+        // An opaque token cannot be dated: the Web API decides.
+        assert!(matches!(
+            token_source("steamLoginSecure=76561198000000001%7C%7Copaque", 0),
+            TokenSource::Cookie(_)
+        ));
+        let old_shape = "sessionid=a; steamLoginSecure=76561198000000001";
+        assert!(matches!(token_source(old_shape, 0), TokenSource::Endpoint));
     }
 
     #[test]

@@ -64,6 +64,10 @@ impl DiagError {
                 code: "network",
                 message: "No network or Steam is not answering".into(),
             },
+            SteamError::Request => Self {
+                code: "request",
+                message: "The request to Steam could not be built".into(),
+            },
             SteamError::NeedsReauth => Self {
                 code: "needs_reauth",
                 message: "Reconnect Steam".into(),
@@ -120,22 +124,15 @@ pub fn steam_status(state: State<'_, SteamState>) -> Result<SteamStatus, DiagErr
     })
 }
 
-/// Names only, never values: tells whether the login cookies reached us.
-fn cookie_names(win: &tauri::WebviewWindow) -> Vec<String> {
-    let url = Url::parse("https://store.steampowered.com/").expect("static url");
-    win.cookies_for_url(url)
-        .map(|c| c.iter().map(|c| c.name().to_owned()).collect())
-        .unwrap_or_default()
-}
-
-fn cookie_header(win: &tauri::WebviewWindow) -> Result<String, DiagError> {
+/// The session cookie header and, for a failed sign-in, a description with names only.
+fn read_cookies(win: &tauri::WebviewWindow) -> Result<(String, String), DiagError> {
     let url = Url::parse("https://store.steampowered.com/").expect("static url");
     let cookies = win.cookies_for_url(url).map_err(DiagError::internal)?;
-    Ok(cookies
-        .iter()
-        .map(|c| format!("{}={}", c.name(), c.value()))
-        .collect::<Vec<_>>()
-        .join("; "))
+    let pairs = || cookies.iter().map(|c| (c.name(), c.value()));
+    Ok((
+        api::session_cookie_header(pairs()),
+        api::describe_cookies(pairs()),
+    ))
 }
 
 #[tauri::command]
@@ -201,21 +198,15 @@ pub async fn steam_connect(
     }
     // Give the redirect target a moment to set its final cookies.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    let header = cookie_header(&win);
-    let names = cookie_names(&win);
+    let cookies = read_cookies(&win);
     let _ = win.destroy();
-    let header = header?;
+    let (header, described) = cookies?;
     let session = match api::fetch_session(&state.http, &header).await {
         Ok(s) => s,
         Err(e) => {
             let detail = api::probe_config(&state.http, &header).await;
             let mut err = DiagError::from_steam(e);
-            err.message = format!(
-                "{}. Cookies presentes (nombres): [{}]. {}",
-                err.message,
-                names.join(","),
-                detail
-            );
+            err.message = format!("{}. {described}. {detail}", err.message);
             return Err(err);
         }
     };

@@ -560,6 +560,7 @@ export const es = {
 		needs_reauth: 'la sesión caducó, vuelve a conectar',
 		private: 'la lista es privada o la tienda no da permiso',
 		network: 'sin red o la tienda no responde',
+		request: 'la app no pudo preparar la petición a la tienda',
 		provider: 'la tienda devolvió un error',
 		shape: 'la tienda respondió con un formato que la app no reconoce',
 		incomplete: 'la lectura quedó a medias',

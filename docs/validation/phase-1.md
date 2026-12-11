@@ -159,3 +159,50 @@ Comparación del usuario con las webs y apps oficiales:
   campo `token_refreshed` salió `false` en Epic y no se anotó en GOG. No hay caché en el código. Para
   separar «el token no estaba caducado» de «no se renovó» el informe añade
   `access_token_was_expired`.
+
+## Steam deja de conectar: «network» tras un login correcto (11 de diciembre de 2026, 0.3.0)
+
+Informado por un usuario y reproducido por el autor en local. El login termina (llegan
+`steamLoginSecure` y `sessionid`), pero Conectar devuelve `network` y la segunda petición de
+diagnóstico tampoco obtiene respuesta. GOG y Epic, con un cliente HTTP idéntico, funcionan.
+
+Comprobado en local, sin sesión:
+
+- `pointssummary/ajaxgetasyncconfig` ya no devuelve JSON: responde `302` hacia
+  `https://store.steampowered.com/`, sin cookies y con cookies inventadas. Antes, sin sesión,
+  devolvía JSON con el token vacío.
+- La portada sin sesión trae `data-userinfo` con `logged_in: false` y ningún token.
+- Con `http` 1.6 una cabecera `Cookie` con un valor no ASCII falla antes de enviarse; con `http`
+  1.5, la del lockfile de la app, se envía. Esa no es la causa en la app.
+
+Rondas con la sesión real del autor (11 y 12 de diciembre de 2026), solo con nombres y longitudes:
+
+1. Con solo `steamLoginSecure` y `sessionid` en la cabecera, el `network` desaparece: la tienda
+   responde. La causa exacta de aquel fallo con todas las cookies queda sin aislar (con `http` 1.5
+   no es la cookie no ASCII; ninguna cookie tenía valores inválidos).
+2. Con sesión, `ajaxgetasyncconfig` responde HTTP 200 con una **página HTML** (47 867 bytes,
+   `logged_in: true`) sin token. La portada tampoco trae `data-loyalty_webapi_token` ni
+   `webapi_token` en `data-store_user_config`; el único atributo con «token» es `data-config`, por
+   su clave `TOKEN_URL` (`/chat/clientjstoken`).
+3. `store.steampowered.com/chat/clientjstoken` redirige a la portada aun con sesión.
+   `steamcommunity.com/chat/clientjstoken`, con las cookies de la comunidad, da token y SteamID64,
+   pero ese token (56 caracteres, no es un JWT) lo **rechaza la Web API** (401).
+4. El JWT que va dentro de `steamLoginSecure` tras `%7C%7C` **sí lo acepta la Web API**:
+   `GetOwnedGames` devolvió 248 juegos tanto con el de la tienda (`aud [web:store]`) como con el de
+   la comunidad (`aud [web:community]`). Caducan a las ~24 h del login.
+
+Cambios:
+
+- Solo se envían `steamLoginSecure` y `sessionid`, y nunca un valor que no quepa en una cabecera.
+  Afecta también a la escritura en la wishlist, que guardaba todas las cookies: hay que volver a
+  quitar un deseado real antes de publicar.
+- El token de la Web API es el JWT de la cookie `steamLoginSecure` de la tienda, sin ninguna
+  petición. Con menos de 5 minutos de vida se pide «Volver a conectar»; la ventana de login
+  conserva la sesión de Steam, así que reconectar suele ser abrir y cerrarse sola. Si la cookie no
+  trae token, se pregunta a `ajaxgetasyncconfig` como antes.
+- El error ya no se resume en `network`: una petición imposible de construir es `request`, y el
+  diagnóstico de Conectar dice qué cookies había (y cuáles no cabían en una cabecera), la audiencia
+  y la vida del token de la cookie, y la forma de la respuesta de `ajaxgetasyncconfig`.
+
+**Pendiente:** Conectar y Leer con el cambio final; quitar un deseado de prueba; ver cuánto dura
+en la práctica una sesión antes de pedir reconectar.

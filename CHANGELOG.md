@@ -9,6 +9,15 @@ the matching `## [X.Y.Z]` section, and CI refuses a tag without one.
 
 ## [Unreleased]
 
+### Fixed
+
+- Steam could not connect after a successful sign-in, first with "no network or the store does
+  not answer" and then asking to reconnect. Steam stopped giving the app its access key from the
+  page it used; the app now takes it from the sign-in itself, and sends only the two session
+  cookies to Steam.
+- A failed Steam connection explains what went wrong in Settings, Diagnostics, without showing any
+  cookie or token.
+
 ## [0.3.0] - 2026-11-23
 
 CrossShelf now keeps a play log: what you are playing, what is waiting and what you finished, with
