@@ -15,6 +15,8 @@ the matching `## [X.Y.Z]` section, and CI refuses a tag without one.
   not answer" and then asking to reconnect. Steam stopped giving the app its access key from the
   page it used; the app now takes it from the sign-in itself, and sends only the two session
   cookies to Steam.
+- The sidebar now shows a store as connected, synced or disconnected as soon as it happens, instead
+  of after changing view.
 - A failed Steam connection explains what went wrong in Settings, Diagnostics, without showing any
   cookie or token.
 

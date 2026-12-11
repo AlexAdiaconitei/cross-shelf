@@ -8,6 +8,7 @@
 	import { capabilityLine, errorText, storeName } from '#lib/format.ts';
 	import { asCommandError, ipc, type Provider } from '#lib/ipc.ts';
 	import { intl, tr } from '#lib/i18n/index.ts';
+	import { refreshShell } from '#lib/shell/state.svelte.ts';
 
 	let connections = $state<ConnectionView[]>([]);
 	let loadFailed = $state(false);
@@ -53,7 +54,8 @@
 			};
 		} finally {
 			busy = null;
-			await load();
+			// The sidebar shows the same states: refresh it too instead of waiting for a navigation.
+			await Promise.all([load(), refreshShell()]);
 		}
 	}
 
